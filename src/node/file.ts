@@ -38,24 +38,45 @@ export class NodeFile {
         assertArgument(this.size > 0, "invalid slice range: start exceeds file size", "file", this.size);
     }
 
+    /**
+     * Slice by absolute file offsets, matching the start/end fields and the
+     * size semantics of the instance (size = end - start, i.e. slice length).
+     * A NodeFile created with start = 0 behaves exactly as before.
+     */
     slice(start: number, end: number): NodeFile {
-        const newStart = this.start + start;
-        const newEnd = newStart + (end - start);
-        assertArgument(newStart < newEnd && newEnd <= this.end, "invalid slice range", "file", { start, end });
-        return new NodeFile(this.filePath, newStart, newEnd, this.type);
+        assertArgument(
+            start >= this.start && start < end && end <= this.end,
+            "invalid slice range", "file", { start, end }
+        );
+        return new NodeFile(this.filePath, start, end, this.type);
     }
 
     async arrayBuffer(): Promise<ArrayBuffer> {
         const start = this.start;
-        const end = this.end;
-        const length = end - start;
+        const length = this.end - this.start;
 
         const arrayBuffer = new ArrayBuffer(length);
+        if (length === 0) return arrayBuffer;
         const uint8Array = new Uint8Array(arrayBuffer);
+
         const fd = fs.openSync(this.filePath, 'r');
-        fs.readSync(fd, uint8Array, 0, length, start);
-        fs.closeSync(fd);
-        return arrayBuffer;
+        try {
+            // readSync may return fewer bytes than requested; keep reading until
+            // the range is complete or the file ends (EOF).
+            let offset = 0;
+            while (offset < length) {
+                const bytesRead = fs.readSync(fd, uint8Array, offset, length - offset, start + offset);
+                if (bytesRead <= 0) break; // EOF: file shrank since construction
+                offset += bytesRead;
+            }
+            // Short read: honour the bytes actually available.
+            if (offset < length) {
+                return uint8Array.buffer.slice(0, offset);
+            }
+            return arrayBuffer;
+        } finally {
+            fs.closeSync(fd);
+        }
     }
 
     async text(): Promise<string> {

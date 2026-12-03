@@ -18,11 +18,30 @@ import {
     computeCalldataChunkBoundaries, EF_RESERVED_BYTES,
 } from "./utils";
 
-const defaultCallback: DownloadCallback = {
+const defaultDownloadCallback: DownloadCallback = {
     onProgress: () => { },
     onFail: () => { },
     onFinish: () => { }
 };
+
+/**
+ * Callbacks are declared as Partial, so callers may provide only a subset.
+ * Fill the missing ones with no-ops to keep the strict internal type and
+ * avoid calling undefined callbacks.
+ */
+const defaultUploadCallback: UploadCallback = {
+    onProgress: () => { },
+    onFail: () => { },
+    onFinish: () => { }
+};
+
+function normalizeUploadCallback(cb?: Partial<UploadCallback>): UploadCallback {
+    return { ...defaultUploadCallback, ...cb };
+}
+
+function normalizeDownloadCallback(cb?: Partial<DownloadCallback>): DownloadCallback {
+    return { ...defaultDownloadCallback, ...cb };
+}
 
 export class FlatDirectory {
     // ======================= Private fields =======================
@@ -133,24 +152,28 @@ export class FlatDirectory {
     /**
      * Download a file from the contract
      * @param key - File key to download
-     * @param cb - Download callback object
+     * @param cb - Download callback object (may be partial)
      */
-    async download(key: string, cb: DownloadCallback = defaultCallback): Promise<void> {
-        const hexName = stringToHex(key);
-        const provider = new ethers.JsonRpcProvider(this.#ethStorageRpcChecked);
-        const contract = new ethers.Contract(this.#contractAddrChecked, FlatDirectoryAbi, provider);
+    async download(key: string, cb: Partial<DownloadCallback> = {}): Promise<void> {
+        const callback = normalizeDownloadCallback(cb);
         try {
+            const hexName = stringToHex(key);
+            const provider = new ethers.JsonRpcProvider(this.#ethStorageRpcChecked);
+            const contract = new ethers.Contract(this.#contractAddrChecked, FlatDirectoryAbi, provider);
+
             const result = await getChunkCounts(contract, [key]);
             const totalChunks = result[0].chunkCount;
             if (totalChunks === 0) {
-                cb.onFinish();
+                // Nothing on-chain for this key: report a failure instead of a
+                // successful (empty) finish.
+                callback.onFail(new Error(`FlatDirectory: File not found or empty (Key: ${key}).`));
                 return;
             }
 
-            await this.#download(contract, hexName, totalChunks, cb);
-            cb.onFinish();
+            await this.#download(contract, hexName, totalChunks, callback);
+            callback.onFinish();
         } catch (err) {
-            cb.onFail(err as Error);
+            callback.onFail(err as Error);
         }
     }
 
@@ -165,8 +188,8 @@ export class FlatDirectory {
             throw new Error('Invalid keys.');
         }
 
-        // get file chunks
-        const contract = new ethers.Contract(this.#contractAddrChecked, FlatDirectoryAbi, this.#walletChecked);
+        // get file chunks (read-only: works without a private key)
+        const contract = new ethers.Contract(this.#contractAddrChecked, FlatDirectoryAbi, this.#readRunner);
         const fileInfos = await getChunkCounts(contract, keys);
         return this.#fetchChunkHashes(fileInfos, maxChunks);
     }
@@ -191,27 +214,26 @@ export class FlatDirectory {
      * @throws Error if upload fails
      */
     async upload(request: UploadRequest): Promise<void> {
-        const { key, callback } = request;
-        if (!callback) {
-            throw new Error(`FlatDirectory: Invalid callback object!`);
-        }
+        const { key } = request;
+        // Callbacks are Partial: fill in no-ops for whatever the caller omitted.
+        const callback = normalizeUploadCallback(request.callback);
         if (!key) {
-            callback.onFail!(new Error(`FlatDirectory: Invalid key!`));
-            callback.onFinish!(0, 0, 0n);
+            callback.onFail(new Error(`FlatDirectory: Invalid key!`));
+            callback.onFinish(0, 0, 0n);
             return;
         }
         if (!this.#contractAddr) {
-            callback.onFail!(new Error(`FlatDirectory: FlatDirectory not deployed!`));
-            callback.onFinish!(0, 0, 0n);
+            callback.onFail(new Error(`FlatDirectory: FlatDirectory not deployed!`));
+            callback.onFinish(0, 0, 0n);
             return;
         }
         if (!this.#wallet) {
-            callback.onFail!(new Error(`FlatDirectory: Private key is required for this operation.`));
-            callback.onFinish!(0, 0, 0n);
+            callback.onFail(new Error(`FlatDirectory: Private key is required for this operation.`));
+            callback.onFinish(0, 0, 0n);
             return;
         }
 
-        await this.#uploadByCalldata(request);
+        await this.#uploadByCalldata({ ...request, callback });
     }
 
 
@@ -230,6 +252,10 @@ export class FlatDirectory {
         } else if (!ethStorageRpc || !address) {
             // check is read-only mode?
             throw new Error("FlatDirectory: Read-only mode requires both 'ethStorageRpc' and 'address'");
+        } else {
+            // read-only mode: a keyless sender provides the provider used by
+            // read-only calls (estimateCost / fetchHashes); sending is rejected.
+            this.#txSender = new TxSender(ethStorageRpc);
         }
     }
 
@@ -315,7 +341,7 @@ export class FlatDirectory {
 
         // request
         if (batchArray.length > 0) {
-            const contract = new ethers.Contract(this.#contractAddrChecked, FlatDirectoryAbi, this.#walletChecked);
+            const contract = new ethers.Contract(this.#contractAddrChecked, FlatDirectoryAbi, this.#readRunner);
             // Serial requests: parallel batches can hit rate limits on free RPC endpoints.
             const hashResults: ChunkHashResult[][] = [];
             for (const batch of batchArray) {
@@ -357,10 +383,11 @@ export class FlatDirectory {
         const calldataChunkCount = boundaries.length;
 
         const hexName = stringToHex(key);
-        const fileContract = new ethers.Contract(this.#contractAddrChecked, FlatDirectoryAbi, this.#walletChecked) as any;
+        // Read-only path: works without a private key (provider is the runner).
+        const fileContract = new ethers.Contract(this.#contractAddrChecked, FlatDirectoryAbi, this.#readRunner) as any;
         // Resolve fees with the exact same chain-class logic used when sending,
         // so the estimate matches the real transaction.
-        const [{ oldChunkCount, fileMode }, resolvedFees] = await Promise.all([
+        const [{ oldChunkCount, fileMode, cost: storageCost }, resolvedFees] = await Promise.all([
             getUploadInfo(fileContract, hexName),
             this.#txSenderChecked.resolveGasFees({ maxFeePerGas: customMaxFee, maxPriorityFeePerGas: customTip, gasPrice: customGasPrice }),
         ]);
@@ -370,9 +397,11 @@ export class FlatDirectory {
             throw new Error(`FlatDirectory: This file does not support calldata upload!`);
         }
 
-        // Get old chunk hashes, If the chunk hashes is not passed, it is obtained here
+        // Get old chunk hashes, If the chunk hashes is not passed, it is obtained here.
+        // Only chunks that are actually compared need a hash (i < calldataChunkCount).
         if (!chunkHashes) {
-            const hashes = await this.#fetchChunkHashes([{ key, chunkCount: oldChunkCount }], maxChunks);
+            const compareChunkCount = Math.min(oldChunkCount, calldataChunkCount);
+            const hashes = await this.#fetchChunkHashes([{ key, chunkCount: compareChunkCount }], maxChunks);
             chunkHashes = hashes[key];
         }
 
@@ -427,8 +456,12 @@ export class FlatDirectory {
             totalGasCost += effectiveGasPrice * chunkGas;
         }
 
+        // storageCost is the value the contract reports for this file's chunks
+        // (getUploadInfo's third return value). writeChunkByCalldata is payable,
+        // so it is surfaced to the caller instead of being dropped; the upload
+        // path itself does not attach it as msg.value (see #sendCalldataTx).
         return {
-            storageCost: 0n,
+            storageCost,
             gasCost: totalGasCost
         }
     }
@@ -438,20 +471,22 @@ export class FlatDirectory {
         let totalUploadChunks = 0, totalUploadSize = 0;
         let totalCost = 0n;
 
-        let { key, content, callback, chunkHashes, maxFeePerGas, maxPriorityFeePerGas, gasPrice, maxChunkSize, maxChunks } = request;
+        let { key, content, chunkHashes, maxFeePerGas, maxPriorityFeePerGas, gasPrice, maxChunkSize, maxChunks } = request;
+        // Normalised here too, so this path is safe when entered directly.
+        const callback = normalizeUploadCallback(request.callback);
         const gasFee: GasFeeOptions = { maxFeePerGas, maxPriorityFeePerGas, gasPrice };
 
         // The payload must not exceed the on-chain maxChunkSize, otherwise writeChunkByCalldata reverts.
         if (toChunkSizeBytes(maxChunkSize) > CONTRACT_MAX_CHUNK_SIZE) {
-            callback.onFail!(new Error(`FlatDirectory: Chunk size ${maxChunkSize} KB exceeds the on-chain max payload of ${CONTRACT_MAX_CHUNK_SIZE} bytes.`));
-            callback.onFinish!(totalUploadChunks, totalUploadSize, totalCost);
+            callback.onFail(new Error(`FlatDirectory: Chunk size ${maxChunkSize} KB exceeds the on-chain max payload of ${CONTRACT_MAX_CHUNK_SIZE} bytes.`));
+            callback.onFinish(totalUploadChunks, totalUploadSize, totalCost);
             return;
         }
 
         const { chunkDataSize } = this.#calculateCalldataChunkDetails(content, maxChunkSize);
         if (chunkDataSize === -1) {
-            callback.onFail!(new Error(`FlatDirectory: Invalid upload content!`));
-            callback.onFinish!(totalUploadChunks, totalUploadSize, totalCost);
+            callback.onFail(new Error(`FlatDirectory: Invalid upload content!`));
+            callback.onFinish(totalUploadChunks, totalUploadSize, totalCost);
             return;
         }
 
@@ -470,8 +505,8 @@ export class FlatDirectory {
         // On-chain file mode from getUploadInfo(): 0 = file not uploaded yet, 1 = calldata.
         // Calldata is the only supported upload mode; any other value (e.g. blob) is rejected.
         if (fileMode !== 0 && fileMode !== 1) {
-            callback.onFail!(new Error(`FlatDirectory: This file does not support calldata upload!`));
-            callback.onFinish!(totalUploadChunks, totalUploadSize, totalCost);
+            callback.onFail(new Error(`FlatDirectory: This file does not support calldata upload!`));
+            callback.onFinish(totalUploadChunks, totalUploadSize, totalCost);
             return;
         }
 
@@ -481,32 +516,35 @@ export class FlatDirectory {
         try {
             resolvedFees = await this.#txSenderChecked.resolveGasFees(gasFee);
         } catch (e) {
-            callback.onFail!(e as Error);
-            callback.onFinish!(totalUploadChunks, totalUploadSize, totalCost);
+            callback.onFail(e as Error);
+            callback.onFinish(totalUploadChunks, totalUploadSize, totalCost);
             return;
         }
 
         // check old data
+        // Old chunk hashes must be read BEFORE truncating: truncate drops the
+        // trailing chunks on-chain. Only the chunks that will be compared need a
+        // hash, and a failed query aborts here (before any transaction is sent).
+        const compareChunkCount = Math.min(oldChunkCount, calldataChunkCount);
+        if (!chunkHashes) {
+            try {
+                const hashes = await this.#fetchChunkHashes([{ key, chunkCount: compareChunkCount }], maxChunks);
+                chunkHashes = hashes[key];
+            } catch (e) {
+                callback.onFail(e as Error);
+                callback.onFinish(totalUploadChunks, totalUploadSize, totalCost);
+                return;
+            }
+        }
+
         const clearResult = await this.#clearOldFile(fileContract, hexName, calldataChunkCount, oldChunkCount,
             resolvedFees);
         // count tx costs, regardless of success or failure.
         totalCost += clearResult.gasCost;
         if (!clearResult.success) {
-            callback.onFail!(new Error(`FlatDirectory: Failed to truncate old data!`));
-            callback.onFinish!(totalUploadChunks, totalUploadSize, totalCost);
+            callback.onFail(new Error(`FlatDirectory: Failed to truncate old data!`));
+            callback.onFinish(totalUploadChunks, totalUploadSize, totalCost);
             return;
-        }
-
-        // Get old chunk hashes, If the chunk hashes is not passed, it is obtained here
-        if (!chunkHashes) {
-            try {
-                const hashes = await this.#fetchChunkHashes([{ key, chunkCount: oldChunkCount }], maxChunks);
-                chunkHashes = hashes[key];
-            } catch (e) {
-                callback.onFail!(e as Error);
-                callback.onFinish!(totalUploadChunks, totalUploadSize, totalCost);
-                return;
-            }
         }
 
         for (let i = 0; i < calldataChunkCount; i++) {
@@ -515,7 +553,7 @@ export class FlatDirectory {
 
             // not change
             if (i < chunkHashes.length && ethers.keccak256(chunk) === chunkHashes[i]) {
-                callback.onProgress!(i, calldataChunkCount, false);
+                callback.onProgress(i, calldataChunkCount, false);
                 continue;
             }
 
@@ -524,13 +562,14 @@ export class FlatDirectory {
             try {
                 const txResponse = await this.#sendCalldataTx(
                     fileContract, key, hexName, i,
-                    chunk, resolvedFees, callback as UploadCallback
+                    chunk, resolvedFees, callback
                 );
                 uploadResult = await this.#txSenderChecked.getTransactionResult(txResponse.hash);
             } catch (e) {
-                // Submission or confirmation failed after retries; stop here so the caller
-                // still receives a clean onFail + onFinish with the stats gathered so far.
-                callback.onFail!(e as Error);
+                // Submission (sent once, never retried) or confirmation (bounded by a
+                // timeout) failed; stop here so the caller still receives a clean
+                // onFail + onFinish with the stats gathered so far.
+                callback.onFail(e as Error);
                 break;
             }
 
@@ -539,16 +578,16 @@ export class FlatDirectory {
 
             // fail
             if (!uploadResult.success) {
-                callback.onFail!(new Error("FlatDirectory: Sending transaction failed."));
+                callback.onFail(new Error("FlatDirectory: Sending transaction failed."));
                 break;
             }
             // success
-            callback.onProgress!(i, calldataChunkCount, true);
+            callback.onProgress(i, calldataChunkCount, true);
             totalUploadChunks++;
             totalUploadSize += chunk.length;
         }
 
-        callback.onFinish!(totalUploadChunks, totalUploadSize, totalCost);
+        callback.onFinish(totalUploadChunks, totalUploadSize, totalCost);
     }
 
     async #clearOldFile(
@@ -569,21 +608,11 @@ export class FlatDirectory {
             const txResponse = await this.#txSenderChecked.sendTx(tx);
             this.#log(`Truncate transaction sent (Key: ${key}, New length: ${chunkLength}). Hash: ${txResponse.hash}`);
 
-            let receipt: ethers.TransactionReceipt | null;
-            try {
-                receipt = await txResponse.wait();
-            } catch {
-                // wait() failed (e.g. RPC drop); the transaction may still be mined, so poll
-                // for the receipt once more to keep the gas cost accounting accurate.
-                const result = await this.#txSenderChecked.getTransactionResult(txResponse.hash).catch(() => null);
-                return {
-                    success: result?.success === true,
-                    gasCost: result?.txCost.normalGasCost ?? 0n
-                };
-            }
+            // Confirmation goes through waitForReceipt, which is bounded by a timeout:
+            // a dropped truncate transaction can no longer block the upload forever.
+            const result = await this.#txSenderChecked.getTransactionResult(txResponse.hash);
             // Count the truncate transaction's gas like any other upload transaction.
-            const gasCost = receipt ? receipt.gasUsed * receipt.gasPrice : 0n;
-            return { success: receipt?.status === 1, gasCost };
+            return { success: result.success, gasCost: result.txCost.normalGasCost };
         } catch (e) {
             this.#log(`Failed to truncate old data for file (Key: ${key}). ${(e as any).message || e}`, true);
             return { success: false, gasCost: 0n };
@@ -617,6 +646,10 @@ export class FlatDirectory {
     ): Promise<ethers.TransactionResponse> {
         const hexData = ethers.hexlify(chunk);
         const tx = await fileContract["writeChunkByCalldata"].populateTransaction(hexName, chunkId, hexData);
+        // getUploadInfo() reports a storageCost, but the calldata upload does not
+        // require it as msg.value (chunks are paid for by gas only); attaching it
+        // per chunk would overpay the full-file amount on every transaction. The
+        // value is therefore only surfaced by estimateCost().
         // Pin the resolved fees so every transaction of this upload uses the same values.
         this.#applyGasFees(tx, resolvedFees);
 
@@ -678,5 +711,14 @@ export class FlatDirectory {
     get #txSenderChecked(): TxSender {
         if (!this.#txSender) throw new Error("FlatDirectory: TxSender not initialized.");
         return this.#txSender;
+    }
+
+    /**
+     * Runner for read-only calls (eth_call / estimateGas): the wallet when
+     * present, otherwise the keyless TxSender's provider, so read-only
+     * instances (address + ethStorageRpc only) still work.
+     */
+    get #readRunner(): ethers.ContractRunner {
+        return this.#wallet ?? this.#txSenderChecked.provider;
     }
 }

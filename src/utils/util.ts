@@ -1,5 +1,5 @@
 import { ethers } from "ethers";
-import { ContentLike, BufferLike, FileLike, TxCost } from "../param";
+import { ContentLike, BufferLike, FileLike, NodeFile, TxCost } from "../param";
 
 export const stringToHex = (s: string): string => ethers.hexlify(ethers.toUtf8Bytes(s));
 
@@ -37,14 +37,28 @@ export async function getChainId(rpc: string): Promise<number> {
     return Number(network.chainId);
 }
 
+/**
+ * Read the [start, end) byte range of content, where start/end are offsets
+ * relative to the content itself (0 .. size).
+ *
+ * A NodeFile exposes absolute file offsets in start/end (size is the slice
+ * length), and its slice() expects absolute offsets too, so the relative range
+ * is shifted by content.start here. For a browser File (and for a NodeFile with
+ * start = 0) the shift is 0 and the behaviour is unchanged.
+ */
 export async function getContentChunk(content: ContentLike, start: number, end: number) {
     if (isBuffer(content)) {
         return content.slice(start, Math.min(end, content.length));
     } else {
-        const slice = content.slice(start, Math.min(end, content.size));
+        const base = isNodeFile(content) ? content.start : 0;
+        const slice = content.slice(base + start, base + Math.min(end, content.size));
         const data = await slice.arrayBuffer();
         return new Uint8Array(data);
     }
+}
+
+function isNodeFile(content: FileLike): content is NodeFile {
+    return typeof (content as NodeFile).isNodeJs === 'boolean' && (content as NodeFile).isNodeJs;
 }
 
 /**

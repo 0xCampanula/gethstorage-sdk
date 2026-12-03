@@ -33,17 +33,61 @@ export const CALLDATA_CHUNK_OVERHEAD: number = 326;
 export const DEFAULT_MAX_CHUNK_SIZE_KB: number = 64;
 
 /**
- * Default priority fee per gas (tip) for upload transactions, in wei.
- * Used when the caller does not provide maxPriorityFeePerGas.
+ * Default priority fee per gas (tip) for upload transactions on unlisted chains,
+ * in wei. This is a static floor, not a node recommendation or a sampled value.
  */
-export const DEFAULT_PRIORITY_FEE_PER_GAS: bigint = 150n;
+export const DEFAULT_PRIORITY_FEE_PER_GAS: bigint = 100n;
+
+/**
+ * Static minimum default priority fee per gas by chain ID, in wei.
+ * Values are based on the lowest tips observed in recently included transactions.
+ * Manta Pacific uses 2000 wei; every other supported chain uses the default
+ * 100 wei. Entries for legacy chains are retained for documentation but are not
+ * used by their sender.
+ */
+export const CHAIN_PRIORITY_FEE_FLOOR_PER_GAS: Readonly<Record<number, bigint>> = {
+    1: 100n,          // Ethereum
+    11155111: 100n,   // Sepolia
+    56: 100n,         // BSC Mainnet (legacy)
+    97: 100n,         // BSC Testnet (legacy)
+    10: 100n,         // OP Mainnet
+    42161: 100n,      // Arbitrum One
+    100011: 100n,     // QuarkChain L2
+    43114: 100n,      // Avalanche C-Chain
+    43113: 100n,      // Avalanche Fuji
+    100: 100n,        // Gnosis
+    8453: 100n,       // Base
+    169: 2000n,       // Manta Pacific
+    4326: 100n,       // MegaETH
+    5000: 100n,       // Mantle
+    59144: 100n,      // Linea
+    324: 100n,        // zkSync
+    36900: 100n,      // ADI Chain (legacy fallback)
+    167000: 100n,     // Taiko
+    1027303: 100n,    // Facet
+    232: 100n,        // Lens
+    1875: 100n,       // Whitechain
+    480: 100n,        // World Chain
+    2020: 100n,       // Ronin
+    1088: 100n,       // Metis
+    1868: 100n,       // Soneium
+    3344: 100n,       // Pentagon
+    1890: 100n,       // Lightlink
+    97741: 100n,      // Pepe Unchained
+    660279: 100n,     // Xai
+    466: 100n,        // AppChain
+    550: 100n,        // Towns
+    33979: 100n,      // Funki
+    1030: 100n,       // Conflux
+    1829: 100n,       // PlayBlock
+};
 
 /**
  * Fraction applied to the latest-block base fee when deriving the default
  * maxFeePerGas: baseFee * NUMERATOR / DENOMINATOR + priority fee.
- * 12/10 = 1.2x, leaving headroom for one ~20% base-fee increase between blocks.
+ * 11/10 = 1.1x, leaving headroom for one ~10% base-fee increase between blocks.
  */
-export const BASE_FEE_MULTIPLIER_NUMERATOR: bigint = 12n;
+export const BASE_FEE_MULTIPLIER_NUMERATOR: bigint = 11n;
 export const BASE_FEE_MULTIPLIER_DENOMINATOR: bigint = 10n;
 
 /**
