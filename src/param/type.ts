@@ -46,6 +46,12 @@ export interface GasFeeOptions {
     maxFeePerGas?: bigint,
     maxPriorityFeePerGas?: bigint,
     gasPrice?: bigint,
+    /**
+     * Multiplier applied to the latest-block base fee when maxFeePerGas is not
+     * set, expressed as a percentage: 120 = 1.2x. Ignored when maxFeePerGas is
+     * provided.
+     */
+    gasIncrease?: number,
 }
 
 /**
@@ -66,6 +72,8 @@ export interface EstimateGasRequest {
     maxPriorityFeePerGas?: bigint,
     /** Custom gas price, in wei (legacy chains without EIP-1559, e.g. BNB Chain). */
     gasPrice?: bigint,
+    /** Base-fee multiplier in percent when maxFeePerGas is not set. Defaults to 120 (1.2x). */
+    gasIncrease?: number,
     chunkHashes?: string[],
     /** Size of each data chunk, in KB. Defaults to DEFAULT_MAX_CHUNK_SIZE_KB. */
     maxChunkSize?: number,

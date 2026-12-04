@@ -101,8 +101,9 @@ const address = await flatDirectory.deploy();
 - `request` (object): Configuration of the upload object containing necessary settings.
     - `key` (string): The key of the data.
     - `content` (Buffer|File): The content to be uploaded, which can be either a Buffer or a File.
-    - `maxFeePerGas` (bigint, optional): Custom max fee per gas, in wei (EIP-1559). Defaults to `1.1 × latest-block base fee + maxPriorityFeePerGas` (i.e. `baseFee * 11 / 10`, base fee from the node).
-    - `maxPriorityFeePerGas` (bigint, optional): Custom max priority fee per gas, in wei (EIP-1559). Defaults to `100` wei.
+    - `maxFeePerGas` (bigint, optional): Custom max fee per gas, in wei (EIP-1559). Defaults to `gasIncrease% × latest-block base fee + maxPriorityFeePerGas` (default `1.2 ×`, base fee from the node).
+    - `maxPriorityFeePerGas` (bigint, optional): Custom max priority fee per gas, in wei (EIP-1559). Defaults to `125` wei.
+    - `gasIncrease` (number, optional): Multiplier applied to the latest-block base fee when `maxFeePerGas` is not set, as an integer percentage (`120` = 1.2×). Defaults to `120`; must be `>= 100`.
     - `gasPrice` (bigint, optional): Custom gas price, in wei (legacy chains without EIP-1559, e.g. BNB Chain). Defaults to the node-suggested gas price.
     - `chunkHashes` (string[], optional): The chunk hashes corresponding to the content. If this parameter exists, no
       request to retrieve the hashes will be triggered.
@@ -162,8 +163,9 @@ console.log(`Gas Cost: ${cost.gasCost}, Storage Cost: ${cost.storageCost}`);
 - `request` (object): Configuration of the upload object containing necessary settings.
     - `key` (string): The key of the data.
     - `content` (Buffer|File): The content to be uploaded, which can be either a Buffer or a File.
-    - `maxFeePerGas` (bigint, optional): Custom max fee per gas, in wei (EIP-1559). Defaults to `1.1 × latest-block base fee + maxPriorityFeePerGas` (i.e. `baseFee * 11 / 10`, base fee from the node).
-    - `maxPriorityFeePerGas` (bigint, optional): Custom max priority fee per gas, in wei (EIP-1559). Defaults to `100` wei.
+    - `maxFeePerGas` (bigint, optional): Custom max fee per gas, in wei (EIP-1559). Defaults to `gasIncrease% × latest-block base fee + maxPriorityFeePerGas` (default `1.2 ×`, base fee from the node).
+    - `maxPriorityFeePerGas` (bigint, optional): Custom max priority fee per gas, in wei (EIP-1559). Defaults to `125` wei.
+    - `gasIncrease` (number, optional): Multiplier applied to the latest-block base fee when `maxFeePerGas` is not set, as an integer percentage (`120` = 1.2×). Defaults to `120`; must be `>= 100`.
     - `gasPrice` (bigint, optional): Custom gas price, in wei (legacy chains without EIP-1559, e.g. BNB Chain). Defaults to the node-suggested gas price.
     - `chunkHashes` (string[], optional): The chunk hashes corresponding to the content. If this parameter exists, no
       request to retrieve the hashes will be triggered.
@@ -179,7 +181,7 @@ console.log(`Gas Cost: ${cost.gasCost}, Storage Cost: ${cost.storageCost}`);
         - `onFinish(totalUploadChunks, totalUploadSize, totalCost)` (function): Called when the upload is completed.
             - **`totalUploadChunks`** (number): The total number of uploaded chunks.
             - **`totalUploadSize`** (number): The total uploaded size (in bytes).
-            - **`totalCost`** (bigint): The total cost of the upload, including **storage cost** and **gas cost**.
+            - **`totalCost`** (bigint): The total **gas cost** of the upload transactions. The storage cost is not included; it is only reported by `estimateCost` (`storageCost`).
         - `onTransactionSent(txHash, chunkIds)` (function, optional): Called right after a transaction is sent.
             - **`txHash`** (string): The transaction hash.
             - **`chunkIds`** (number[] | number): The chunk id(s) contained in the transaction.

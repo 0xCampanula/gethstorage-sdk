@@ -32,8 +32,20 @@ export class NodeFile {
         assertArgument(fs.existsSync(filePath), "invalid file path", "file", filePath);
         const stat = fs.statSync(filePath);
         assertArgument(stat.size > 0, "file is empty (0 bytes), nothing to upload", "file", filePath);
-        this.start = Math.min(start, stat.size - 1);
+        // An out-of-range start must fail loudly: clamping it would silently upload
+        // a different (shorter) byte range and still report success.
+        assertArgument(
+            start >= 0 && start < stat.size,
+            `invalid slice range: start ${start} is out of range [0, ${stat.size})`,
+            "file", { start, end }
+        );
+        this.start = start;
         this.end = end == 0 ? stat.size : Math.min(end, stat.size);
+        assertArgument(
+            this.end > this.start,
+            `invalid slice range: end ${this.end} must be greater than start ${this.start}`,
+            "file", { start, end }
+        );
         this.size = this.end - this.start;
         assertArgument(this.size > 0, "invalid slice range: start exceeds file size", "file", this.size);
     }

@@ -80,7 +80,18 @@ export async function computeCalldataChunkBoundaries(
     const boundaries: ChunkBoundary[] = [];
     let pos = 0;
 
+    // The first chunk always starts at offset 0, so it cannot be shifted: a
+    // content whose first byte is 0xEF is not mitigated here (rejecting it would
+    // block legitimate files), only boundaries after the first are moved.
     while (pos < size) {
+        // The final chunk may absorb all remaining bytes: the 0xEF rule only
+        // constrains a chunk's first byte, and there is no following chunk to
+        // protect. Without this, sizes within EF_RESERVED_BYTES of the chunk
+        // size would produce a useless 1..16 byte tail chunk.
+        if (size - pos <= maxChunkSize) {
+            boundaries.push({ start: pos, end: size });
+            break;
+        }
         let end = Math.min(pos + baseChunkSize, size);
 
         // Only non-final chunks need their leading byte checked.
@@ -135,9 +146,12 @@ export function isBuffer(content: ContentLike): content is BufferLike {
 
 export function isFile(content: ContentLike): content is FileLike {
     if (isNodejs()) {
-        return content && typeof content === 'object' &&
+        const isNodeFileLike = content && typeof content === 'object' &&
             typeof (content as any).isNodeJs === 'boolean' &&
             (content as any).isNodeJs;
+        if (isNodeFileLike) return true;
+        // Node 20+ exposes a global File (formerly only available via buffer).
+        return typeof File !== 'undefined' && content instanceof File;
     } else {
         return content instanceof File;
     }
