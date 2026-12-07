@@ -12,6 +12,51 @@ import { UploadResult, GasFeeOptions, ResolvedGasFees, DEFAULT_PRIORITY_FEE_PER_
  */
 const DEFAULT_RECEIPT_TIMEOUT_MS = 5 * 60 * 1000;
 
+/**
+ * Delays between broadcast attempts. A transaction is signed before the first
+ * attempt, so a retry re-sends identical bytes and cannot create a second one.
+ */
+const BROADCAST_RETRY_DELAYS_MS = [500, 1500, 3000];
+
+/**
+ * Transport-level failure: the request may never have reached the node, so
+ * re-sending is safe. JSON-RPC failures (a revert, insufficient funds, ...) are
+ * deliberately excluded because they would fail identically on a retry.
+ */
+function isTransportError(error: unknown): boolean {
+    const err = error as {
+        code?: string; message?: string; statusCode?: number;
+        response?: { statusCode?: number };
+        cause?: { code?: string; message?: string };
+    };
+    const code = String(err?.code ?? err?.cause?.code ?? '');
+    if (['ECONNRESET', 'ECONNREFUSED', 'EPIPE', 'ECONNABORTED', 'ETIMEDOUT', 'ENOTFOUND',
+        'EHOSTUNREACH', 'ENETUNREACH', 'UND_ERR_SOCKET'].includes(code)) {
+        return true;
+    }
+    const status = err?.statusCode ?? err?.response?.statusCode;
+    if (typeof status === 'number' && (status === 429 || status >= 500)) return true;
+    const message = `${err?.message ?? ''} ${err?.cause?.message ?? ''}`.toLowerCase();
+    return message.includes('socket hang up') || message.includes('fetch failed')
+        || message.includes('network error');
+}
+
+/**
+ * The node already holds this transaction (or its nonce) and reports it instead
+ * of accepting a duplicate. The hash then decides whether it is our transaction.
+ */
+function isAlreadyBroadcast(error: unknown): boolean {
+    const err = error as { code?: string; message?: string; shortMessage?: string };
+    const message = `${err?.message ?? ''} ${err?.shortMessage ?? ''}`.toLowerCase();
+    return err?.code === 'NONCE_EXPIRED' || err?.code === 'REPLACEMENT_UNDERPRICED'
+        || message.includes('already known') || message.includes('known transaction')
+        || message.includes('already imported') || message.includes('nonce too low');
+}
+
+function sleep(ms: number): Promise<void> {
+    return new Promise(resolve => setTimeout(resolve, ms));
+}
+
 // Normalise the base-fee multiplier (percentage of the latest block's base
 // fee). A value below 100 would cap maxFeePerGas under the current base fee and
 // guarantee rejection, so only >= 100 is accepted.
@@ -155,15 +200,24 @@ export class TxSender {
         // Pass the deadline straight to ethers: when it fires, waitForTransaction
         // removes its block listener and rejects with a TIMEOUT error, so no
         // abandoned poller keeps hitting the RPC after this method returns.
-        // (A Promise.race would only win the race while the loser keeps polling
-        // every block, hanging the process for ~12s after a timeout.)
+        // A transport failure while polling is retried inside the same deadline:
+        // waiting only reads state, so re-polling cannot submit anything twice.
+        const deadline = Date.now() + timeoutMs;
         let receipt: ethers.TransactionReceipt | null = null;
-        try {
-            receipt = await this.#provider.waitForTransaction(hash, 1, timeoutMs);
-        } catch (err) {
-            // ethers rejects with code TIMEOUT when its own deadline fires;
-            // anything else is a real transport error to surface.
-            if ((err as { code?: string })?.code !== "TIMEOUT") throw err;
+        for (let attempt = 0; ; attempt++) {
+            const remaining = deadline - Date.now();
+            if (remaining <= 0) break;
+            try {
+                receipt = await this.#provider.waitForTransaction(hash, 1, remaining);
+                break;
+            } catch (err) {
+                // ethers rejects with code TIMEOUT when its own deadline fires;
+                // anything else is a real transport error to surface.
+                if ((err as { code?: string })?.code === "TIMEOUT") break;
+                if (!isTransportError(err) || Date.now() >= deadline) throw err;
+                const backoff = Math.min(500 * Math.pow(2, attempt), 4000);
+                await sleep(Math.min(backoff, Math.max(deadline - Date.now(), 0)));
+            }
         }
         if (receipt) return receipt;
 
@@ -213,12 +267,36 @@ export class TxSender {
      * uploads are strictly sequential, so the wallet's automatic nonce
      * handling is always up to date.
      *
-     * Sending is NOT idempotent: on a timeout the transaction may already be
-     * broadcast, so a retry would re-sign and re-broadcast it. Send exactly
-     * once and let the error propagate to the caller.
+     * Populate and sign happen once; broadcasting then re-sends the same signed
+     * bytes, so a retry carries the identical hash and nonce and can never put a
+     * second transaction on chain. That makes a dropped connection recoverable:
+     * when the send result is unknown the hash is queried, and a transaction the
+     * node already accepted is returned instead of being reported as a failure.
      */
     async sendTx(tx: ethers.TransactionRequest): Promise<ethers.TransactionResponse> {
         if (!this.#wallet) throw new Error("Private key required to send transactions.");
-        return await this.#wallet.sendTransaction(tx);
+        const wallet = this.#wallet;
+        const populated = await stableRetry(() => wallet.populateTransaction(tx));
+        const signed = await wallet.signTransaction(populated);
+        const hash = ethers.keccak256(signed);
+
+        let lastError: unknown;
+        for (let attempt = 0; attempt <= BROADCAST_RETRY_DELAYS_MS.length; attempt++) {
+            try {
+                return await this.#provider.broadcastTransaction(signed);
+            } catch (err) {
+                lastError = err;
+                // A connection that broke mid-send may still have delivered the
+                // transaction, and so may a "known transaction" style rejection:
+                // the hash settles both cases.
+                const known = (isTransportError(err) || isAlreadyBroadcast(err))
+                    ? await this.#provider.getTransaction(hash).catch(() => null)
+                    : null;
+                if (known) return known;
+                if (!isTransportError(err) || attempt === BROADCAST_RETRY_DELAYS_MS.length) break;
+                await sleep(BROADCAST_RETRY_DELAYS_MS[attempt]);
+            }
+        }
+        throw lastError;
     }
 }
