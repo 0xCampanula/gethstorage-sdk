@@ -198,7 +198,13 @@ export class FlatDirectory {
             settled = true;
             try { callback.onFail(error as Error); }
             catch (e) { this.#log(`Download callback onFail threw: ${(e as any)?.message || e}`, true); }
-            finally { finish(); }
+            finally {
+                // onFinish is invoked directly rather than through finish(): this
+                // branch has already set `settled`, so finish()'s guard would return
+                // early and onFail would never be followed by onFinish.
+                try { callback.onFinish(); }
+                catch (e) { this.#log(`Download callback onFinish threw: ${(e as any)?.message || e}`, true); }
+            }
         };
         try {
             const hexName = stringToHex(key);
@@ -851,11 +857,6 @@ export class FlatDirectory {
     get #contractAddrChecked(): string {
         if (!this.#contractAddr) throw new Error("FlatDirectory: Not deployed!");
         return this.#contractAddr;
-    }
-
-    get #ethStorageRpcChecked(): string {
-        if (!this.#ethStorageRpc) throw new Error("FlatDirectory: 'ethStorageRpc' required.");
-        return this.#ethStorageRpc;
     }
 
     // RPC endpoint for reads: the dedicated EthStorage RPC when present,

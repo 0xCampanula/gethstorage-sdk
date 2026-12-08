@@ -1,12 +1,10 @@
 
 const MAINNET_CHAIN_ID: number = 1;
 const SEPOLIA_CHAIN_ID: number = 11155111;
-const QUARKCHAIN_L2_TESTNET_CHAIN_ID: number = 3335;
 
 export const ETHSTORAGE_MAPPING: Record<number, string> = {
     [MAINNET_CHAIN_ID]: '0xf0193d6E8fc186e77b6E63af4151db07524f6a7A',
     [SEPOLIA_CHAIN_ID]: '0xAb3d380A268d088BA21Eb313c1C23F3BEC5cfe93',
-    [QUARKCHAIN_L2_TESTNET_CHAIN_ID]: '0x64003adbdf3014f7E38FC6BE752EB047b95da89A',
 };
 
 /**
@@ -52,7 +50,6 @@ export const CHAIN_PRIORITY_FEE_FLOOR_PER_GAS: Readonly<Record<number, bigint>> 
     97: 125n,         // BSC Testnet (legacy)
     10: 125n,         // OP Mainnet
     42161: 125n,      // Arbitrum One
-    100011: 125n,     // QuarkChain L2
     43114: 125n,      // Avalanche C-Chain
     43113: 125n,      // Avalanche Fuji
     100: 125n,        // Gnosis

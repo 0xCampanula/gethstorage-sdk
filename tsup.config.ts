@@ -1,5 +1,9 @@
 import { defineConfig } from 'tsup';
 
+// clean is disabled everywhere: the three configs run in parallel and two of
+// them share outDir 'dist/node', so a per-config clean could delete another
+// config's output mid-build. The `build` script already wipes dist/ once
+// before tsup runs.
 export default defineConfig([
     // browser
     {
@@ -7,7 +11,7 @@ export default defineConfig([
         format: ['esm'],
         platform: 'browser',
         dts: true,
-        clean: true,
+        clean: false,
         external: ['ethers'],
         noExternal: ['p-limit'],
         outDir: 'dist/browser',
@@ -46,7 +50,7 @@ export default defineConfig([
         format: ['esm', 'cjs'],
         platform: 'node',
         dts: true,
-        clean: true,
+        clean: false,
         outDir: 'dist/node',
         outExtension({ format }) {
             return { js: format === 'esm' ? '.mjs' : '.cjs' }

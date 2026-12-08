@@ -5,12 +5,19 @@ const dotenv = require("dotenv")
 dotenv.config()
 const privateKey = process.env.pk;
 
-const filePath = '/Users/lmp/Downloads/dist/img122.jpeg';
+// Endpoints and the sample file are read from the environment so this script
+// carries no personal paths or third-party node IPs. Set them in .env, e.g.:
+//   rpc=https://ethereum-sepolia.publicnode.com
+//   ethStorageRpc=https://rpc.testnet.ethstorage.io:9546
+//   filePath=/path/to/file.jpg
+const rpc = process.env.rpc || 'https://ethereum-sepolia.publicnode.com';
+const ethStorageRpc = process.env.ethStorageRpc || 'https://rpc.testnet.ethstorage.io:9546';
+const filePath = process.env.filePath;
 
 async function FlatDirectoryTest() {
     const fd = await FlatDirectory.create({
-        rpc: 'http://65.108.230.142:8545/',
-        ethStorageRpc: 'https://rpc.testnet.ethstorage.io:9546',
+        rpc,
+        ethStorageRpc,
         privateKey,
         // address: "0x808f50c22D18D137AEf6E464E3f83af5FFc78b7A"
     })
@@ -49,6 +56,9 @@ async function FlatDirectoryTest() {
     console.log("");
 
     // file
+    if (!filePath) {
+        throw new Error("Missing 'filePath' in the environment: set it in .env to the file you want to upload.");
+    }
     let file = new NodeFile(filePath);
     request = {
         key: "file.jpg",
@@ -97,7 +107,7 @@ async function FlatDirectoryTest() {
 
     console.log("only download")
     const downloadFd = await FlatDirectory.create({
-        ethStorageRpc: 'https://rpc.testnet.ethstorage.io:9546',
+        ethStorageRpc,
         address: address
     })
     await downloadFd.download("file.jpg", {

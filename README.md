@@ -27,8 +27,8 @@ Create a `FlatDirectory` instance.
 ```js
 const { FlatDirectory } = require("gethstorage-sdk");
 
-const rpc = "https://rpc.beta.testnet.l2.quarkchain.io:8545";
-const ethStorageRpc = "https://rpc.beta.testnet.l2.ethstorage.io:9596";
+const rpc = "https://ethereum-sepolia.publicnode.com";
+const ethStorageRpc = "https://rpc.testnet.ethstorage.io:9546";
 const privateKey = "0xabcd...";
 
 const flatDirectory = await FlatDirectory.create({
@@ -55,7 +55,7 @@ If you only need the `download` function, you can create a `FlatDirectory` using
 ```js
 const address = "0x987..."; // FlatDirectory address
 const flatDirectory = await FlatDirectory.create({
-    ethStorageRpc: 'https://rpc.beta.testnet.l2.ethstorage.io:9596',
+    ethStorageRpc: 'https://rpc.testnet.ethstorage.io:9546',
     address: address
 });
 ```
